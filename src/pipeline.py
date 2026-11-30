@@ -7,7 +7,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
-from .collectors.base import BaseCollector
+from .collectors.base import BaseCollector, SourceBlocked
 from .db import Database
 from .filters import prefilter
 from .llm.service import LLM, LLMError
@@ -76,12 +76,18 @@ class Pipeline:
                 candidates.append((collector, job))
 
         to_score: list[JobPosting] = []
+        deferred: dict[str, int] = {}
         for collector, job in candidates:
             # cheap title-only check first, so we don't fetch details for obvious junk
             reason = prefilter(job.model_copy(update={"description_text": ""}), prefs.model_copy(
                 update={"keywords": [], "locations": [], "role_formats": []}))
             if reason is None:
-                job = await collector.enrich(job)
+                try:
+                    job = await collector.enrich(job)
+                except SourceBlocked:
+                    # source rate-limited us: leave the job unseen, the next scan retries it
+                    deferred[collector.name] = deferred.get(collector.name, 0) + 1
+                    continue
                 job = clean_job(job, self.max_description_chars)
                 reason = prefilter(job, prefs)
             if reason:
@@ -95,6 +101,8 @@ class Pipeline:
             to_score.append(job)
         # collection + enrich warnings ("source blocked", timeouts) go into the summary
         report.errors.extend(w for c in self.collectors for w in c.warnings)
+        report.errors.extend(f"{name}: {n} вакансий отложено до следующего скана"
+                             for name, n in deferred.items())
 
         async def handle(job: JobPosting) -> None:
             async with self._sem:

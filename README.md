@@ -57,8 +57,9 @@ boards. This project deliberately stops one step before applying:
 3. **You** open the link, apply with your own account, and confirm in the bot.
 
 The bot needs no LinkedIn login or cookies. It only reads public pages, with randomised delays and
-small per-run limits. If LinkedIn rate-limits it (429/403/captcha), that source is skipped for the
-run and the other sources continue.
+small per-run limits. If LinkedIn rate-limits it (429/999/403/captcha), the bot stops sending
+LinkedIn requests for the rest of the run, keeps what it already collected, and the other sources
+continue. Jobs whose details could not be loaded stay unseen and are retried on the next scan.
 
 ## Grounding: keeping the model honest
 
@@ -139,6 +140,7 @@ docker compose logs -f
 | `HAIKU_MODEL` / `SONNET_MODEL` | `claude-haiku-5-5` / `claude-sonnet-5-5` | optional |
 | `MAX_EVALUATIONS_PER_SCAN` | `40` | budget guard for Haiku calls |
 | `LINKEDIN_MAX_PAGES` / `LINKEDIN_MAX_JOBS` | `2` / `40` | keep LinkedIn traffic small |
+| `LINKEDIN_MIN_DELAY` / `LINKEDIN_MAX_DELAY` | `3.5` / `6.5` | random pause (seconds) between LinkedIn requests |
 | `MAX_DESCRIPTION_CHARS` | `6000` | truncation before the LLM |
 
 ## Tests

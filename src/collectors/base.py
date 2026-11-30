@@ -28,8 +28,16 @@ def browser_headers() -> dict[str, str]:
 
 
 async def polite_sleep(min_s: float, max_s: float) -> None:
+    """Non-blocking random pause between requests to the same site."""
     if max_s > 0:
         await asyncio.sleep(random.uniform(min_s, max_s))
+
+
+class SourceBlocked(Exception):
+    """Raised by `enrich` when the source stopped serving us for the rest of this scan.
+
+    The pipeline leaves such jobs unseen, so the next scan retries them.
+    """
 
 
 class BaseCollector(ABC):
@@ -45,6 +53,7 @@ class BaseCollector(ABC):
         self._client = client
         self._timeout = timeout
         self.warnings: list[str] = []
+        self.blocked = False  # set when the source rate-limits us; reset at the start of each scan
 
     def client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -57,6 +66,7 @@ class BaseCollector(ABC):
 
     async def collect(self, prefs: UserPrefs) -> list[JobPosting]:
         self.warnings = []
+        self.blocked = False
         try:
             return await self._collect(prefs)
         except Exception as exc:  # last-resort guard: one broken source must not stop the scan

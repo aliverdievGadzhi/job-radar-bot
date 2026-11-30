@@ -33,7 +33,8 @@ async def main() -> None:
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as http:
         collectors = [
             LinkedInPublicCollector(http, max_pages=settings.linkedin_max_pages,
-                                    max_jobs=settings.linkedin_max_jobs),
+                                    max_jobs=settings.linkedin_max_jobs,
+                                    delay=(settings.linkedin_min_delay, settings.linkedin_max_delay)),
             ArbeitnowCollector(http),
             BundesagenturCollector(http),
         ]

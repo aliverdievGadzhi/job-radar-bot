@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     max_evaluations_per_scan: int = 40
     linkedin_max_pages: int = 2
     linkedin_max_jobs: int = 40
+    linkedin_min_delay: float = Field(3.5, ge=0)  # seconds between LinkedIn requests
+    linkedin_max_delay: float = Field(6.5, ge=0)
     max_description_chars: int = 6000
 
 

@@ -107,3 +107,33 @@ def test_pick_language_and_clean_job():
     assert "<p>" not in cleaned.description_text
     assert cleaned.contact_email == "hr@acme.de"
     assert len(cleaned.description_text) <= 50 + len(" …[gekürzt]")
+
+
+class RateLimitedCollector(StaticCollector):
+    """Enriches the first job, then the source blocks us (like LinkedIn 429)."""
+
+    name = "linkedin"
+
+    async def enrich(self, job):
+        from src.collectors.base import SourceBlocked
+        if self.enriched:
+            self.blocked = True
+            raise SourceBlocked(self.name)
+        self.enriched.append(job.id)
+        return job
+
+
+async def test_blocked_source_defers_jobs_and_others_continue(db):
+    li_jobs = [make_job(f"li{i}", title="Werkstudent Python", source="linkedin") for i in range(3)]
+    other = StaticCollector([make_job("ba1", title="Werkstudent Python Data", source="bundesagentur")])
+    pipeline = Pipeline(db, FakeLLM(score=8), [RateLimitedCollector(li_jobs), other])
+    cards = []
+
+    async def notify(job, evaluation):
+        cards.append(job.id)
+
+    report = await pipeline.run_scan(notify)
+    assert set(cards) == {li_jobs[0].id, other.jobs[0].id}
+    assert any("linkedin: 2" in e for e in report.errors)
+    # deferred jobs are not stored, so the next scan picks them up again
+    assert db.get_job(li_jobs[1].id) is None and db.get_job(li_jobs[2].id) is None
