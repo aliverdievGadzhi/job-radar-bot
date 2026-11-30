@@ -1,0 +1,13 @@
+.env
+data/*.db
+data/*.db-*
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+env/
+.idea/
+data/.idea/
+.DS_Store
+data/resume.md
