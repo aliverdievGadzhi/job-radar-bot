@@ -67,3 +67,47 @@ def test_resume_versions_single_active(db):
     active = db.get_active_resume()
     assert active["id"] == v2 and active["content"] == "new resume"
     assert db.conn.execute("SELECT COUNT(*) FROM resume_versions WHERE is_active = 1").fetchone()[0] == 1
+
+
+# ---- content dedupe ---------------------------------------------------------------------
+
+def test_find_duplicate_by_company_and_title(db):
+    first = make_job("ba-160Y", title="Werkstudent (m/w/d) Testautomatisierung", source="bundesagentur")
+    first = first.model_copy(update={"company": "DG Nexolution eG"})
+    db.insert_job(first)
+    repost = make_job("ba-160Z", title="Werkstudent:in Testautomatisierung (w/m/d)", source="bundesagentur",
+                      url="https://www.arbeitsagentur.de/jobsuche/jobdetail/18024-10Q7q0000160Z-S")
+    repost = repost.model_copy(update={"company": "DG Nexolution"})
+    assert not db.is_seen(repost)  # new id and new URL: the old check misses it
+    assert db.find_duplicate(repost) == first.id
+
+
+def test_find_duplicate_ignores_filtered_and_unknown_company(db):
+    old = make_job("1", title="Werkstudent Python")
+    db.insert_job(old, status="filtered", filter_reason="location not matched")
+    assert db.find_duplicate(make_job("2", title="Werkstudent Python")) is None
+    no_company = make_job("3", title="Werkstudent Python").model_copy(update={"company": None})
+    assert db.find_duplicate(no_company) is None
+
+
+def test_find_duplicate_respects_window(db):
+    db.insert_job(make_job("1", title="Werkstudent Python"))
+    db.conn.execute("UPDATE seen_jobs SET first_seen_at = '2020-01-01T00:00:00+00:00'")
+    assert db.find_duplicate(make_job("2", title="Werkstudent Python")) is None
+
+
+def test_migration_backfills_content_key(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(MIGRATIONS[0])
+    conn.execute("PRAGMA user_version = 1")
+    conn.execute("INSERT INTO seen_jobs (job_id, source, url, url_normalized, title, company, first_seen_at, "
+                 "status) VALUES ('a', 'x', 'u', 'u', 'Werkstudent (m/w/d) Data', 'ACME GmbH', '2026-12-01', "
+                 "'scored')")
+    conn.commit()
+    conn.close()
+    db = Database(path)
+    assert db.schema_version() == len(MIGRATIONS)
+    assert db.get_job("a")["content_key"] == "acme|werkstudent data"
+    db.close()

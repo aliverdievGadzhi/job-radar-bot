@@ -3,12 +3,12 @@
 import json
 import logging
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from .models import JobEvaluation, JobPosting, UserPrefs
-from .text import normalize_url
+from .text import content_key, normalize_url
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +57,17 @@ MIGRATIONS: list[str] = [
         updated_at   TEXT NOT NULL
     );
     """,
+    # v2 — content key for cross-source / re-post dedupe (backfilled in Python by migrate())
+    """
+    ALTER TABLE seen_jobs ADD COLUMN content_key TEXT;
+    CREATE INDEX IF NOT EXISTS idx_seen_jobs_content_key ON seen_jobs(content_key, first_seen_at);
+    """,
 ]
+
+# Rows that already reached Claude (or are about to in this scan). Filtered rows don't count:
+# re-filtering costs nothing and rules may have changed since.
+_DUPLICATE_STATUSES = ("new", "scored", "notified")
+DUPLICATE_WINDOW_DAYS = 60
 
 
 def _now() -> str:
@@ -85,6 +95,17 @@ class Database:
             self.conn.executescript(script)
             self.conn.execute(f"PRAGMA user_version = {i}")  # int from enumerate, safe
         self.conn.commit()
+        self._backfill_content_keys()
+
+    def _backfill_content_keys(self) -> None:
+        rows = self.conn.execute(
+            "SELECT job_id, company, title FROM seen_jobs WHERE content_key IS NULL AND company IS NOT NULL"
+        ).fetchall()
+        updates = [(key, r["job_id"]) for r in rows if (key := content_key(r["company"], r["title"]))]
+        if updates:
+            self.conn.executemany("UPDATE seen_jobs SET content_key = ? WHERE job_id = ?", updates)
+            self.conn.commit()
+            log.info("Backfilled content_key for %d jobs", len(updates))
 
     def schema_version(self) -> int:
         return self.conn.execute("PRAGMA user_version").fetchone()[0]
@@ -97,19 +118,36 @@ class Database:
         ).fetchone()
         return row is not None
 
+    def find_duplicate(self, job: JobPosting, days: int = DUPLICATE_WINDOW_DAYS) -> str | None:
+        """job_id of an earlier posting with the same company + title within `days`, else None."""
+        key = content_key(job.company, job.title)
+        if key is None:
+            return None
+        cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="seconds")
+        row = self.conn.execute(
+            f"""
+            SELECT job_id FROM seen_jobs
+            WHERE content_key = ? AND job_id != ? AND first_seen_at >= ?
+              AND status IN ({",".join("?" * len(_DUPLICATE_STATUSES))})
+            ORDER BY first_seen_at LIMIT 1
+            """,
+            (key, job.id, cutoff, *_DUPLICATE_STATUSES),
+        ).fetchone()
+        return row["job_id"] if row else None
+
     def insert_job(self, job: JobPosting, status: str = "new", filter_reason: str | None = None) -> None:
         self.conn.execute(
             """
             INSERT OR IGNORE INTO seen_jobs
                 (job_id, source, url, url_normalized, title, company, location, contact_email,
-                 description_text, published_at, first_seen_at, status, filter_reason)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 description_text, published_at, first_seen_at, status, filter_reason, content_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job.id, job.source, job.url, normalize_url(job.url), job.title, job.company,
                 job.location, job.contact_email, job.description_text,
                 job.published_at.isoformat() if job.published_at else None,
-                _now(), status, filter_reason,
+                _now(), status, filter_reason, content_key(job.company, job.title),
             ),
         )
         self.conn.commit()

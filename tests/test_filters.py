@@ -49,3 +49,76 @@ def test_location_alias_and_remote():
 def test_empty_lists_disable_checks():
     prefs = UserPrefs(keywords=[], locations=[], role_formats=[], stop_words=[])
     assert prefilter(make_job(title="Anything", location="Berlin", description=""), prefs) is None
+
+
+# ---- rebalanced rules -------------------------------------------------------------------
+
+@pytest.mark.parametrize("title", [
+    "Werkstudent (m/w/d) Testautomatisierung",
+    "Working Student Software Engineering (f/m/d)",
+    "Studentische Hilfskraft Informatik (m/w/d)",
+    "Werkstudierende (m/w/d) IT-Support",
+    "HiWi Data Science",
+    "Praktikum im Bereich Customer Analytics & Insights",
+])
+def test_student_it_titles_pass(title):
+    job = make_job(title=title, description="Aufgaben siehe Titel.", location="Frankfurt am Main, Hessen")
+    assert prefilter(job, PREFS) is None
+
+
+def test_builtin_it_term_in_title_counts_as_keyword():
+    # "Analytics" is not in the user's keyword list, but the title is clearly data/IT
+    prefs = UserPrefs(keywords=["Python"])
+    job = make_job(title="Praktikum Customer Analytics", description="Dashboards bauen.")
+    assert prefilter(job, prefs) is None
+
+
+def test_non_it_student_job_still_rejected():
+    job = make_job(title="Werkstudent Molkereiprodukte (m/w/d)", description="Ware verräumen, Kasse.")
+    assert prefilter(job, PREFS) == "no keyword match"
+
+
+def test_intern_is_whole_word():
+    job = make_job(title="International Account Manager", description="Python CRM tooling")
+    assert prefilter(job, PREFS) == "role format not matched"
+    assert prefilter(make_job(title="Software Engineering Intern"), PREFS) is None
+
+
+@pytest.mark.parametrize("title", [
+    "Werkstudent (m-w-d) - AI in Vertriebsprozessen im Mittelstand",
+    "Werkstudent Sales (m/w/d) Gesundheitssoftware",
+])
+def test_student_it_title_overrides_soft_stop_word(title):
+    assert prefilter(make_job(title=title, location="Frankfurt"), PREFS) is None
+
+
+@pytest.mark.parametrize("title", [
+    "Werkstudent Vertrieb (w/m/d)",           # student, but no IT in title
+    "Senior Data Engineer (m/w/d)",           # IT, but not a student role
+    "Lead Software Engineer Python",
+])
+def test_stop_word_still_applies_without_student_and_it(title):
+    assert prefilter(make_job(title=title, location="Frankfurt"), PREFS).startswith("stop word")
+
+
+def test_stop_word_matches_word_start_only():
+    # "ADAC Reisevertrieb" is the employer unit, not a sales job
+    job = make_job(title="Werkstudent im Content Management, ADAC Reisevertrieb", description="Python, CMS")
+    assert prefilter(job, PREFS) is None
+
+
+@pytest.mark.parametrize("location", ["Aschaffenburg, Bayern", "Ingelheim am Rhein", "Weiterstadt, Hessen",
+                                      "Rhine-Main Metropolitan Area"])
+def test_rhein_main_towns(location):
+    assert prefilter(make_job(location=location), PREFS) is None
+
+
+def test_remote_variants():
+    assert prefilter(make_job(location="Deutschlandweit"), PREFS) is None
+    assert prefilter(make_job(location="Mainz am Rhein, Rheinland_Pfalz (Remote möglich)"), PREFS) is None
+    assert prefilter(make_job(location="München", description="Werkstudent Python"), PREFS) == \
+        "location not matched"
+
+
+def test_missing_location_goes_to_claude():
+    assert prefilter(make_job(location=""), PREFS) is None

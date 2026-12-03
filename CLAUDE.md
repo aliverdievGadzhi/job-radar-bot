@@ -15,7 +15,8 @@ collectors (LinkedIn guest, Arbeitnow, Bundesagentur, manual /check)
         ▼
 pipeline.run_scan
   1. clean text (BeautifulSoup, whitespace, length cap)          src/text.py
-  2. dedupe by job id / normalized URL (seen_jobs)               src/db.py
+  2. dedupe by job id / normalized URL, then by company+title     src/db.py
+     (content_key, 60 days, only vs. jobs that reached Claude)
   3. local pre-filter: stop words, role format, keywords, location (0 tokens)   src/filters.py
   4. score  → claude-haiku-5-5, structured output JobEvaluation  src/llm/service.py
   5. letter → claude-sonnet-5-5, only if score >= min_score      src/llm/service.py
@@ -65,14 +66,16 @@ CREATE TABLE IF NOT EXISTS seen_jobs (
     description_text TEXT,
     published_at    TEXT,
     first_seen_at   TEXT NOT NULL,
-    status          TEXT NOT NULL DEFAULT 'new',   -- new | filtered | scored | notified | error
+    status          TEXT NOT NULL DEFAULT 'new',   -- new | filtered | duplicate | scored | notified | error
     filter_reason   TEXT,
     score           INTEGER,
     evaluation_json TEXT,
     cover_letter    TEXT,
-    cover_letter_lang TEXT
+    cover_letter_lang TEXT,
+    content_key     TEXT                      -- v2: normalized "company|title" (src/text.py)
 );
 CREATE INDEX IF NOT EXISTS idx_seen_jobs_url ON seen_jobs(url_normalized);
+CREATE INDEX IF NOT EXISTS idx_seen_jobs_content_key ON seen_jobs(content_key, first_seen_at);
 
 CREATE TABLE IF NOT EXISTS user_settings (
     key   TEXT PRIMARY KEY,

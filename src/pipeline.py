@@ -9,10 +9,10 @@ from collections.abc import Awaitable, Callable
 
 from .collectors.base import BaseCollector, SourceBlocked
 from .db import Database
-from .filters import prefilter
+from .filters import prefilter, stop_word_reason
 from .llm.service import LLM, LLMError
 from .models import JobEvaluation, JobPosting, Language, ScanReport, UserPrefs
-from .text import extract_email, html_to_text, normalize_whitespace, truncate
+from .text import content_key, extract_email, html_to_text, normalize_whitespace, truncate
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +66,7 @@ class Pipeline:
         results = await asyncio.gather(*(c.collect(prefs) for c in self.collectors))
         candidates: list[tuple[BaseCollector, JobPosting]] = []
         batch_ids: set[str] = set()
+        batch_keys: set[str] = set()
         for collector, jobs in zip(self.collectors, results):
             report.collected += len(jobs)
             for job in jobs:
@@ -73,14 +74,23 @@ class Pipeline:
                     report.duplicates += 1
                     continue
                 batch_ids.add(job.id)
+                # same company + title under a new id/URL: re-post or the same job on another board
+                key = content_key(job.company, job.title)
+                original = self.db.find_duplicate(job)
+                if original or (key and key in batch_keys):
+                    self.db.insert_job(job, status="duplicate",
+                                       filter_reason=f"duplicate of {original or 'a job in this scan'}")
+                    report.duplicates += 1
+                    continue
+                if key:
+                    batch_keys.add(key)
                 candidates.append((collector, job))
 
         to_score: list[JobPosting] = []
         deferred: dict[str, int] = {}
         for collector, job in candidates:
             # cheap title-only check first, so we don't fetch details for obvious junk
-            reason = prefilter(job.model_copy(update={"description_text": ""}), prefs.model_copy(
-                update={"keywords": [], "locations": [], "role_formats": []}))
+            reason = stop_word_reason(job.title, prefs)
             if reason is None:
                 try:
                     job = await collector.enrich(job)
